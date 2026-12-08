@@ -63,7 +63,7 @@ export function Timeline({
             {formatTime(currentTime)} <span className="text-zinc-400">/</span> {formatTime(mediaDuration)}
           </span>
           <span className="text-xs font-mono text-zinc-500">
-            {clips.length} {clips.length === 1 ? "clip" : "clips"} · Out {formatTime(totalClipDuration)}
+            {clips.length} {clips.length === 1 ? "clip" : "clips"} · Total output {formatTime(totalClipDuration)}
           </span>
         </div>
 
