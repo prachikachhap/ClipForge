@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" fill="#FFFFFF" />
+  <!-- Editorial high-contrast serif uppercase C -->
+  <path
+    d="M42.5 21.5
+       C41.2 17.2 37.2 14.8 32.0 14.8
+       C23.8 14.8 20.5 21.8 20.5 32.0
+       C20.5 42.2 23.8 49.2 32.0 49.2
+       C37.4 49.2 41.0 46.8 42.8 42.6
+       L44.2 43.2
+       C42.2 48.6 37.6 52.0 30.8 52.0
+       C19.8 52.0 11.5 43.8 11.5 32.0
+       C11.5 20.2 19.8 12.0 30.8 12.0
+       C34.8 12.0 38.4 13.0 40.8 14.2
+       L42.2 12.2
+       L43.8 12.2
+       L44.2 21.5
+       Z"
+    fill="#171717"
+  />
+  <!-- Clean burnt-orange play symbol integrated into the opening -->
+  <path d="M36.5 25.5 L49.5 32.0 L36.5 38.5 Z" fill="#B65E3C" />
+</svg>
