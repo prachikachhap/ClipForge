@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
 const { exec } = require("child_process");
+const fs = require("fs");
 const http = require("http");
 const path = require("path");
 
@@ -155,6 +156,53 @@ ipcMain.handle("clipforge:start-stack", async () => {
 ipcMain.handle("clipforge:status", async () => {
   const ok = await checkHealth();
   return { ok, url: APP_URL };
+});
+
+function getPrefsPath() {
+  return path.join(app.getPath("userData"), "prefs.json");
+}
+
+function getLastUploadDir() {
+  try {
+    const raw = fs.readFileSync(getPrefsPath(), "utf-8");
+    const parsed = JSON.parse(raw);
+    if (parsed.lastUploadDir && fs.existsSync(parsed.lastUploadDir)) {
+      return parsed.lastUploadDir;
+    }
+  } catch {
+    // ignore missing prefs
+  }
+  return app.getPath("downloads");
+}
+
+function saveLastUploadDir(dirPath) {
+  try {
+    fs.writeFileSync(getPrefsPath(), JSON.stringify({ lastUploadDir: dirPath }), "utf-8");
+  } catch {
+    // ignore write failure
+  }
+}
+
+ipcMain.handle("clipforge:pick-video", async (_event, allowMultiple = false) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: allowMultiple ? "Select Source Video(s)" : "Select Replacement Video",
+    defaultPath: getLastUploadDir(),
+    properties: allowMultiple ? ["openFile", "multiSelections"] : ["openFile"],
+    filters: [
+      { name: "Video Files", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] },
+    ],
+  });
+
+  if (result.canceled || !result.filePaths.length) {
+    return [];
+  }
+
+  saveLastUploadDir(path.dirname(result.filePaths[0]));
+
+  return result.filePaths.map((filePath) => ({
+    name: path.basename(filePath),
+    buffer: fs.readFileSync(filePath),
+  }));
 });
 
 app.whenReady().then(() => {

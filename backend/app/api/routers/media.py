@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_owned_media, get_owned_project
@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.security import get_current_user, get_current_user_flexible
 from app.db.session import get_db
 from app.models import MediaAsset, ProcessingJob, Project, Scene, Transcript, User
+from app.services.ffmpeg_service import generate_filmstrip
 from app.schemas.schemas import (
     MediaAssetRead,
     ProcessingJobRead,
@@ -82,16 +83,7 @@ def list_project_media(
     return [_serialize_media(m, db) for m in items]
 
 
-@router.post(
-    "/projects/{project_id}/media",
-    response_model=dict,
-    status_code=status.HTTP_201_CREATED,
-)
-def upload_media(
-    project: Project = Depends(get_owned_project),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-) -> dict:
+def _save_uploaded_video(file: UploadFile, media_id: uuid.UUID) -> tuple[str, Path, int]:
     settings = get_settings()
     original_name = Path(file.filename or "video.mp4").name
     ext = Path(original_name).suffix.lower()
@@ -101,13 +93,11 @@ def upload_media(
             detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
-    media_id = uuid.uuid4()
     media_dir = settings.storage_path / "media"
     media_dir.mkdir(parents=True, exist_ok=True)
-    safe_filename = f"{media_id}{ext}"
+    safe_filename = f"{media_id}_{uuid.uuid4().hex[:8]}{ext}"
     dest_path = (media_dir / safe_filename).resolve()
 
-    # Prevent path traversal
     if media_dir.resolve() not in dest_path.parents:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename")
 
@@ -132,6 +122,22 @@ def upload_media(
         dest_path.unlink(missing_ok=True)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
 
+    return original_name, dest_path, total_size
+
+
+@router.post(
+    "/projects/{project_id}/media",
+    response_model=dict,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_media(
+    project: Project = Depends(get_owned_project),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    media_id = uuid.uuid4()
+    original_name, dest_path, total_size = _save_uploaded_video(file, media_id)
+
     media = MediaAsset(
         id=media_id,
         project_id=project.id,
@@ -144,6 +150,62 @@ def upload_media(
 
     job = ProcessingJob(
         project_id=project.id,
+        media_id=media.id,
+        job_type="metadata_extraction",
+        status="pending",
+        progress=0,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(media)
+    db.refresh(job)
+
+    from app.worker.tasks import extract_metadata_task
+
+    task = extract_metadata_task.delay(str(media.id), str(job.id))
+    job.celery_task_id = task.id
+    db.commit()
+
+    return {
+        "media": _serialize_media(media, db),
+        "job": ProcessingJobRead.model_validate(job),
+    }
+
+
+@router.put("/media/{media_id}/replace", response_model=dict)
+def replace_media_file(
+    media: MediaAsset = Depends(get_owned_media),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    original_name, dest_path, total_size = _save_uploaded_video(file, media.id)
+
+    # Clean up previous media artifacts on disk and stale transcript/scenes
+    for old_path in (media.storage_path, media.thumbnail_path, media.audio_path):
+        if old_path and old_path != str(dest_path):
+            Path(old_path).unlink(missing_ok=True)
+    strip_path = get_settings().storage_path / "thumbnails" / f"{media.id}_strip.jpg"
+    strip_path.unlink(missing_ok=True)
+
+    db.execute(delete(Transcript).where(Transcript.media_id == media.id))
+    db.execute(delete(Scene).where(Scene.media_id == media.id))
+
+    media.original_filename = original_name
+    media.storage_path = str(dest_path)
+    media.thumbnail_path = None
+    media.audio_path = None
+    media.duration = None
+    media.width = None
+    media.height = None
+    media.frame_rate = None
+    media.codec = None
+    media.audio_codec = None
+    media.file_size = total_size
+    media.status = "processing"
+    media.error_message = None
+
+    job = ProcessingJob(
+        project_id=media.project_id,
         media_id=media.id,
         job_type="metadata_extraction",
         status="pending",
@@ -245,6 +307,37 @@ def get_thumbnail(
     return FileResponse(media.thumbnail_path, media_type="image/jpeg")
 
 
+@router.get("/media/{media_id}/filmstrip")
+def get_filmstrip(
+    media_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_flexible),
+):
+    media = db.get(MediaAsset, media_id)
+    if not media:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media not found")
+    project = db.get(Project, media.project_id)
+    if not project or project.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media not found")
+
+    video_path = Path(media.storage_path)
+    if not video_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file missing")
+
+    settings = get_settings()
+    strip_path = settings.storage_path / "thumbnails" / f"{media.id}_strip.jpg"
+    if not strip_path.exists():
+        try:
+            generate_filmstrip(video_path, strip_path, duration=media.duration or 10.0, frames=10)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to generate filmstrip: {exc}",
+            ) from exc
+
+    return FileResponse(strip_path, media_type="image/jpeg")
+
+
 @router.get("/media/{media_id}/transcript", response_model=TranscriptRead)
 def get_transcript(
     media: MediaAsset = Depends(get_owned_media),
@@ -290,5 +383,7 @@ def delete_media(
     for path_str in (media.storage_path, media.thumbnail_path, media.audio_path):
         if path_str:
             Path(path_str).unlink(missing_ok=True)
+    strip_path = get_settings().storage_path / "thumbnails" / f"{media.id}_strip.jpg"
+    strip_path.unlink(missing_ok=True)
     db.delete(media)
     db.commit()

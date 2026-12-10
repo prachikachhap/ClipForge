@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Subtitles,
@@ -32,6 +33,20 @@ import type {
   TranscriptSegment,
 } from "../types";
 
+declare global {
+  interface Window {
+    clipforgeDesktop?: {
+      pickVideo?: (allowMultiple: boolean) => Promise<Array<{ name: string; buffer: Uint8Array }>>;
+    };
+    showOpenFilePicker?: (options?: {
+      id?: string;
+      startIn?: string;
+      multiple?: boolean;
+      types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+    }) => Promise<Array<{ getFile: () => Promise<File> }>>;
+  }
+}
+
 const DEFAULT_CAPTION_STYLE: CaptionStyle = {
   font_size: 42,
   text_color: "#FFFFFF",
@@ -48,6 +63,8 @@ export function EditorPage() {
   const navigate = useNavigate();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [replaceTargetMediaId, setReplaceTargetMediaId] = useState<string | null>(null);
 
   const [project, setProject] = useState<Project | null>(null);
   const [mediaList, setMediaList] = useState<MediaAsset[]>([]);
@@ -220,8 +237,7 @@ export function EditorPage() {
     }
   };
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+  const uploadFiles = async (files: File[]) => {
     if (files.length === 0 || !projectId) return;
     setError(null);
     setNotice(null);
@@ -244,9 +260,93 @@ export function EditorPage() {
     } catch (err) {
       setUploadProgress(null);
       setError(err instanceof Error ? err.message : "Upload failed");
-    } finally {
-      e.target.value = "";
     }
+  };
+
+  const replaceMediaWithFile = async (targetId: string, file: File) => {
+    setError(null);
+    setNotice(null);
+    setUploadProgress("Replacing 0%");
+    try {
+      const res = await api.replaceMediaFile(targetId, file, (pct) =>
+        setUploadProgress(`Replacing ${pct}%`)
+      );
+      setUploadProgress(null);
+      setActiveJob(res.job);
+      setMediaList((prev) => prev.map((m) => (m.id === targetId ? res.media : m)));
+      if (activeMedia?.id === targetId) {
+        setActiveMedia(res.media);
+        setTranscriptSegments([]);
+        setScenes([]);
+      }
+      setNotice(`Replaced video with "${res.media.original_filename}".`);
+    } catch (err) {
+      setUploadProgress(null);
+      setError(err instanceof Error ? err.message : "Failed to replace video");
+    }
+  };
+
+  const pickVideoFiles = async (multiple: boolean): Promise<File[] | null> => {
+    // 1. Electron desktop dialog (remembers exact last folder on Windows)
+    if (window.clipforgeDesktop?.pickVideo) {
+      const picked = await window.clipforgeDesktop.pickVideo(multiple);
+      return picked.map(
+        (item) => new File([new Uint8Array(item.buffer)], item.name, { type: "video/mp4" })
+      );
+    }
+
+    // 2. Chrome/Edge File System Access API (remembers last folder per id across Upload & Replace)
+    if (window.showOpenFilePicker) {
+      try {
+        const handles = await window.showOpenFilePicker({
+          id: "clipforge-video",
+          startIn: "downloads",
+          multiple,
+          types: [
+            {
+              description: "Video Files",
+              accept: {
+                "video/*": [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"],
+              },
+            },
+          ],
+        });
+        return await Promise.all(handles.map((h) => h.getFile()));
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return [];
+        }
+        // Fall through to standard <input type="file">
+      }
+    }
+    return null;
+  };
+
+  const handleOpenUploadPicker = async () => {
+    const picked = await pickVideoFiles(true);
+    if (picked !== null) {
+      await uploadFiles(picked);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleOpenReplacePicker = async (mediaId: string) => {
+    const picked = await pickVideoFiles(false);
+    if (picked !== null) {
+      if (picked[0]) {
+        await replaceMediaWithFile(mediaId, picked[0]);
+      }
+      return;
+    }
+    setReplaceTargetMediaId(mediaId);
+    replaceFileInputRef.current?.click();
+  };
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    await uploadFiles(files);
   };
 
   const handleTriggerJob = async (type: "transcribe" | "scenes" | "suggest") => {
@@ -305,6 +405,28 @@ export function EditorPage() {
       [copy[idx], copy[targetIdx]] = [copy[targetIdx], copy[idx]];
       return copy.map((c, i) => ({ ...c, timeline_position: i }));
     });
+  };
+
+  const handleMoveClip = (sourceClipId: string, targetClipId: string) => {
+    setClips((prev) => {
+      const fromIdx = prev.findIndex((c) => c.id === sourceClipId);
+      const toIdx = prev.findIndex((c) => c.id === targetClipId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy.map((c, i) => ({ ...c, timeline_position: i }));
+    });
+    setNotice("Clip order updated. Click Save Timeline to persist.");
+  };
+
+  const handleReplaceMediaFromSystem = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetId = replaceTargetMediaId;
+    e.target.value = "";
+    setReplaceTargetMediaId(null);
+    if (!file || !targetId) return;
+    await replaceMediaWithFile(targetId, file);
   };
 
   const handleDeleteMedia = async (mediaId: string) => {
@@ -621,7 +743,7 @@ export function EditorPage() {
                   className="hidden"
                 />
                 <button
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={handleOpenUploadPicker}
                   className="btn-outline-stone w-full py-2.5 px-3 text-xs border-dashed"
                 >
                   <Upload className="w-3.5 h-3.5" />
@@ -662,47 +784,83 @@ export function EditorPage() {
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  {mediaList.map((m) => (
-                    <div
-                      key={m.id}
-                      onClick={() => loadMediaDetails(m)}
-                      className={`p-2.5 rounded-xl border cursor-pointer transition-colors flex items-center gap-3 ${
-                        activeMedia?.id === m.id
-                          ? "bg-stone-100 border-zinc-900"
-                          : "bg-white border-stone-200 hover:border-stone-300"
-                      }`}
-                    >
-                      <div className="w-16 h-10 rounded-lg bg-zinc-950 border border-stone-200 overflow-hidden shrink-0 flex items-center justify-center">
-                        {m.has_thumbnail ? (
-                          <img
-                            src={api.thumbnailUrl(m.id)}
-                            alt={m.original_filename}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <Film className="w-4 h-4 text-zinc-500" />
+                <input
+                  ref={replaceFileInputRef}
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm"
+                  onChange={handleReplaceMediaFromSystem}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-3 gap-2 pt-2">
+                  {mediaList.map((m, idx) => {
+                    const isSelectedMedia = activeMedia?.id === m.id;
+                    const colAlign =
+                      idx % 3 === 0
+                        ? "left-0"
+                        : idx % 3 === 2
+                        ? "right-0"
+                        : "left-1/2 -translate-x-1/2";
+
+                    return (
+                      <div key={m.id} className="relative group">
+                        {/* Floating glass-pill options anchored smoothly over the clicked thumbnail */}
+                        {isSelectedMedia && (
+                          <div
+                            className={`absolute -top-3 ${colAlign} z-20 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/95 backdrop-blur-sm border border-stone-200 shadow-[0_6px_20px_rgba(24,24,27,0.14)] whitespace-nowrap transition-all duration-150`}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenReplacePicker(m.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium text-zinc-800 hover:bg-stone-100 transition-colors cursor-pointer"
+                              title="Replace with a video from your computer"
+                            >
+                              <RefreshCw className="w-2.5 h-2.5" /> Replace
+                            </button>
+                            <span className="w-px h-3 bg-stone-200" />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteMedia(m.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                              title="Delete this video"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" /> Delete
+                            </button>
+                          </div>
                         )}
+
+                        <div
+                          onClick={() => loadMediaDetails(m)}
+                          title={m.original_filename}
+                          className={`relative aspect-video w-full rounded-lg border overflow-hidden cursor-pointer transition-all duration-150 bg-zinc-950 flex items-center justify-center ${
+                            isSelectedMedia
+                              ? "border-zinc-900 ring-2 ring-zinc-900/20 shadow-sm"
+                              : "border-stone-200 hover:border-stone-400 hover:-translate-y-0.5 hover:shadow-xs"
+                          }`}
+                        >
+                          {m.has_thumbnail ? (
+                            <img
+                              src={api.thumbnailUrl(m.id)}
+                              alt={m.original_filename}
+                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                          ) : (
+                            <Film className="w-4 h-4 text-zinc-500" />
+                          )}
+                          <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-full bg-black/80 text-[9px] font-mono text-white leading-none">
+                            {m.duration ? `${m.duration.toFixed(1)}s` : "..."}
+                          </span>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-zinc-900 truncate">{m.original_filename}</p>
-                        <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
-                          {m.duration ? `${m.duration.toFixed(1)}s` : "Processing..."} ·{" "}
-                          {m.width && m.height ? `${m.width}×${m.height}` : m.status}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
-                {activeMedia && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteMedia(activeMedia.id)}
-                    className="w-full py-1.5 rounded-full border border-red-200 text-[11px] font-medium text-red-600 hover:bg-red-50 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" /> Delete Selected Source Video
-                  </button>
-                )}
               </>
             )}
 
@@ -1281,6 +1439,7 @@ export function EditorPage() {
         mediaDuration={activeMedia?.duration || 60}
         scenes={scenes}
         mediaById={mediaById}
+        activeMediaId={activeMedia?.has_thumbnail ? activeMedia.id : null}
         onSelectClip={(c) => {
           setSelectedClipId(c.id);
           const clipMedia = mediaList.find((m) => m.id === c.media_id);
@@ -1292,6 +1451,7 @@ export function EditorPage() {
         onSeek={seekTo}
         onUpdateClipBounds={handleUpdateClipBounds}
         onReorderClip={handleReorderClip}
+        onMoveClip={handleMoveClip}
         onDeleteClip={handleDeleteClip}
         onDuplicateClip={handleDuplicateClip}
         onToggleLock={handleToggleLock}

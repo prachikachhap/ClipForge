@@ -31,10 +31,12 @@ interface TimelineProps {
   mediaDuration: number;
   scenes: Scene[];
   mediaById?: Record<string, MediaAsset>;
+  activeMediaId?: string | null;
   onSelectClip: (clip: Clip) => void;
   onSeek: (time: number) => void;
   onUpdateClipBounds: (clipId: string, sourceStart: number, sourceEnd: number) => void;
   onReorderClip: (clipId: string, direction: "left" | "right") => void;
+  onMoveClip?: (sourceClipId: string, targetClipId: string) => void;
   onDeleteClip: (clipId: string) => void;
   onDuplicateClip?: (clip: Clip) => void;
   onToggleLock?: (clip: Clip) => void;
@@ -56,10 +58,12 @@ export function Timeline({
   mediaDuration,
   scenes,
   mediaById,
+  activeMediaId,
   onSelectClip,
   onSeek,
   onUpdateClipBounds,
   onReorderClip,
+  onMoveClip,
   onDeleteClip,
   onDuplicateClip,
   onToggleLock,
@@ -70,6 +74,9 @@ export function Timeline({
   const [zoom, setZoom] = useState(1);
   const [showReplaceMenu, setShowReplaceMenu] = useState(false);
   const [showCurveMenu, setShowCurveMenu] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [draggedClipId, setDraggedClipId] = useState<string | null>(null);
+  const [dragOverClipId, setDragOverClipId] = useState<string | null>(null);
 
   const selectedClip = clips.find((c) => c.id === selectedClipId) || null;
   const selectedCfg = (selectedClip?.editing_config?.configuration_json || {}) as {
@@ -290,14 +297,51 @@ export function Timeline({
         <div style={{ width: `${Math.max(100, zoom * 100)}%` }} className="space-y-2.5 min-w-full">
           {/* Source Scrubber & Architectural Ruler */}
           <div
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setIsScrubbing(true);
               const rect = e.currentTarget.getBoundingClientRect();
               const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
               onSeek(Number((ratio * safeDuration).toFixed(2)));
             }}
-            className="relative h-7 bg-white nle-ruler-light border border-stone-200 rounded-lg cursor-pointer overflow-hidden"
-            title="Click anywhere to seek source video"
+            onPointerMove={(e) => {
+              if (!isScrubbing) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              onSeek(Number((ratio * safeDuration).toFixed(2)));
+            }}
+            onPointerUp={() => setIsScrubbing(false)}
+            onPointerCancel={() => setIsScrubbing(false)}
+            className="relative h-11 bg-white nle-ruler-light border border-stone-200 rounded-lg cursor-ew-resize overflow-hidden"
+            title="Click or drag anywhere to scrub source video"
           >
+            {activeMediaId && (
+              <img
+                src={api.filmstripUrl(activeMediaId)}
+                alt="Video filmstrip"
+                draggable={false}
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+                className="absolute inset-0 w-full h-full object-fill opacity-75 pointer-events-none select-none"
+              />
+            )}
+
+            {/* Selected clip [source_start -> source_end] highlight window */}
+            {selectedClip && (
+              <div
+                style={{
+                  left: `${Math.max(0, Math.min(100, (selectedClip.source_start / safeDuration) * 100))}%`,
+                  width: `${Math.max(
+                    0.5,
+                    Math.min(100, ((selectedClip.source_end - selectedClip.source_start) / safeDuration) * 100)
+                  )}%`,
+                }}
+                className="absolute top-0 bottom-0 bg-amber-500/20 border-x border-amber-700/60 pointer-events-none"
+                title={`Selected clip: ${formatTime(selectedClip.source_start)} → ${formatTime(selectedClip.source_end)}`}
+              />
+            )}
+
             {scenes.map((scene) => {
               const leftPct = (scene.start_time / safeDuration) * 100;
               return (
@@ -327,7 +371,7 @@ export function Timeline({
             >
               <div className="w-2.5 h-2.5 bg-zinc-900 rotate-45 -translate-x-1 -translate-y-1" />
             </div>
-            <span className="absolute left-2.5 top-1.5 text-[10px] font-mono text-zinc-400 pointer-events-none">
+            <span className="absolute left-2 top-1 px-1.5 py-0.5 rounded bg-white/85 text-[9px] font-mono text-zinc-700 pointer-events-none shadow-2xs">
               SOURCE RULER {scenes.length > 0 ? `// ${scenes.length} SCENES` : ""}
             </span>
           </div>
@@ -349,10 +393,49 @@ export function Timeline({
                 return (
                   <div
                     key={clip.id}
+                    draggable={!isLocked}
+                    onDragStart={(e) => {
+                      if (isLocked) return;
+                      setDraggedClipId(clip.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", clip.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggedClipId || draggedClipId === clip.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverClipId !== clip.id) {
+                        setDragOverClipId(clip.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverClipId === clip.id) {
+                        setDragOverClipId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = draggedClipId || e.dataTransfer.getData("text/plain");
+                      if (sourceId && sourceId !== clip.id) {
+                        onMoveClip?.(sourceId, clip.id);
+                      }
+                      setDraggedClipId(null);
+                      setDragOverClipId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedClipId(null);
+                      setDragOverClipId(null);
+                    }}
                     style={{ width: `${widthPx}px` }}
                     onClick={() => onSelectClip(clip)}
-                    className={`shrink-0 rounded-xl border p-2.5 flex flex-col justify-between transition-all cursor-pointer relative overflow-hidden ${
-                      isSelected
+                    className={`shrink-0 rounded-xl border p-2.5 flex flex-col justify-between transition-all relative overflow-hidden ${
+                      isLocked ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
+                    } ${
+                      draggedClipId === clip.id
+                        ? "opacity-50 scale-[0.98] border-stone-400"
+                        : dragOverClipId === clip.id
+                        ? "bg-amber-50/60 border-amber-700 ring-2 ring-amber-600/30"
+                        : isSelected
                         ? "bg-white border-zinc-900 shadow-sm"
                         : "bg-white border-stone-200 hover:border-stone-400"
                     }`}

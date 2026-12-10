@@ -89,6 +89,38 @@ def generate_thumbnail(video_path: str | Path, output_path: str | Path, timestam
     return str(output_path)
 
 
+def generate_filmstrip(
+    video_path: str | Path,
+    output_path: str | Path,
+    duration: float,
+    frames: int = 10,
+) -> str:
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    safe_dur = max(1.0, duration)
+    fps = frames / safe_dur
+    vf = (
+        f"fps={fps:.6f},"
+        "scale=160:90:force_original_aspect_ratio=increase,"
+        "crop=160:90,"
+        f"tile={frames}x1"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(video_path),
+        "-vf",
+        vf,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "4",
+        str(output_path),
+    ]
+    _run_cmd(cmd)
+    return str(output_path)
+
+
 def extract_audio(video_path: str | Path, output_path: str | Path) -> str:
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     cmd = [

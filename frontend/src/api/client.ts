@@ -143,6 +143,41 @@ export const api = {
       xhr.send(form);
     });
   },
+  replaceMediaFile(
+    mediaId: string,
+    file: File,
+    onProgress?: (percent: number) => void
+  ): Promise<{ media: MediaAsset; job: ProcessingJob }> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/media/${mediaId}/replace`);
+      const token = getToken();
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) {
+          onProgress(Math.round((e.loaded / e.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(JSON.parse(xhr.responseText));
+        } else {
+          try {
+            const err = JSON.parse(xhr.responseText);
+            reject(new Error(err.detail || `Replace failed (${xhr.status})`));
+          } catch {
+            reject(new Error(`Replace failed (${xhr.status})`));
+          }
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error during upload"));
+      const form = new FormData();
+      form.append("file", file);
+      xhr.send(form);
+    });
+  },
   deleteMedia(mediaId: string) {
     return request<void>(`/api/media/${mediaId}`, { method: "DELETE" });
   },
@@ -249,6 +284,10 @@ export const api = {
   thumbnailUrl(mediaId: string) {
     const token = getToken();
     return `/api/media/${mediaId}/thumbnail${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  },
+  filmstripUrl(mediaId: string) {
+    const token = getToken();
+    return `/api/media/${mediaId}/filmstrip${token ? `?token=${encodeURIComponent(token)}` : ""}`;
   },
   exportDownloadUrl(exportId: string) {
     const token = getToken();
