@@ -306,6 +306,7 @@ def render_export_task(self, export_id: str, job_id: str) -> dict:
                 caption_style=caption_style,
                 transcript_segments=segments,
                 has_audio=has_audio,
+                configuration_json=cfg.configuration_json if cfg else None,
             )
             rendered_parts.append(str(part_path))
             progress = 15 + int(((idx + 1) / total) * 70)

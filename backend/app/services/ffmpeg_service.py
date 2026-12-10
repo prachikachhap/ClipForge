@@ -211,6 +211,7 @@ def render_clip_segment(
     caption_style: dict[str, Any] | None = None,
     transcript_segments: list[dict[str, Any]] | None = None,
     has_audio: bool = True,
+    configuration_json: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -219,6 +220,14 @@ def render_clip_segment(
     vf_parts: list[str] = []
     aspect_vf, resolution = _aspect_filter(aspect_ratio, crop_config)
     vf_parts.append(aspect_vf)
+
+    rgb_curve = (configuration_json or {}).get("rgb_curve")
+    if isinstance(rgb_curve, dict):
+        rs = max(-1.0, min(1.0, float(rgb_curve.get("r", 1.0)) - 1.0))
+        gs = max(-1.0, min(1.0, float(rgb_curve.get("g", 1.0)) - 1.0))
+        bs = max(-1.0, min(1.0, float(rgb_curve.get("b", 1.0)) - 1.0))
+        if rs != 0.0 or gs != 0.0 or bs != 0.0:
+            vf_parts.append(f"colorbalance=rs={rs:.2f}:gs={gs:.2f}:bs={bs:.2f}")
 
     srt_path: Path | None = None
     if caption_enabled and transcript_segments:

@@ -14,11 +14,12 @@ import {
   Save,
   Sparkles,
   Subtitles,
+  Trash2,
   Upload,
   Wand2,
 } from "lucide-react";
 import { api } from "../api/client";
-import { Timeline } from "../components/Timeline";
+import { Timeline, type RgbCurve } from "../components/Timeline";
 import type {
   AspectRatio,
   CaptionStyle,
@@ -61,7 +62,7 @@ export function EditorPage() {
   const [leftTab, setLeftTab] = useState<"media" | "transcript" | "ai" | "scenes">("media");
   const [rightTab, setRightTab] = useState<"clip" | "captions" | "ai_edit" | "exports">("clip");
 
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savingTimeline, setSavingTimeline] = useState(false);
@@ -79,6 +80,31 @@ export function EditorPage() {
     () => clips.find((c) => c.id === selectedClipId) || null,
     [clips, selectedClipId]
   );
+
+  const mediaById = useMemo(
+    () => Object.fromEntries(mediaList.map((m) => [m.id, m])),
+    [mediaList]
+  );
+
+  // Poll media list if any uploaded video is still extracting metadata/thumbnail
+  useEffect(() => {
+    if (!projectId || !mediaList.some((m) => m.status === "processing")) {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const updated = await api.listProjectMedia(projectId);
+        setMediaList(updated);
+        if (activeMedia) {
+          const match = updated.find((m) => m.id === activeMedia.id);
+          if (match) setActiveMedia(match);
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [projectId, mediaList, activeMedia]);
 
   const loadMediaDetails = useCallback(async (media: MediaAsset) => {
     setActiveMedia(media);
@@ -195,16 +221,26 @@ export function EditorPage() {
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !projectId) return;
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0 || !projectId) return;
     setError(null);
-    setUploadProgress(0);
+    setNotice(null);
     try {
-      const res = await api.uploadMedia(projectId, file, setUploadProgress);
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : "";
+        setUploadProgress(`${prefix}0%`);
+        const res = await api.uploadMedia(projectId, file, (pct) =>
+          setUploadProgress(`${prefix}${pct}%`)
+        );
+        setActiveJob(res.job);
+        setMediaList((prev) => [res.media, ...prev]);
+        setActiveMedia(res.media);
+      }
       setUploadProgress(null);
-      setActiveJob(res.job);
-      setMediaList((prev) => [res.media, ...prev]);
-      setActiveMedia(res.media);
+      if (files.length > 1) {
+        setNotice(`Uploaded ${files.length} videos.`);
+      }
     } catch (err) {
       setUploadProgress(null);
       setError(err instanceof Error ? err.message : "Upload failed");
@@ -271,6 +307,28 @@ export function EditorPage() {
     });
   };
 
+  const handleDeleteMedia = async (mediaId: string) => {
+    setError(null);
+    try {
+      await api.deleteMedia(mediaId);
+      const remaining = mediaList.filter((m) => m.id !== mediaId);
+      setMediaList(remaining);
+      setClips((prev) => prev.filter((c) => c.media_id !== mediaId));
+      if (activeMedia?.id === mediaId) {
+        if (remaining.length > 0) {
+          await loadMediaDetails(remaining[0]);
+        } else {
+          setActiveMedia(null);
+          setTranscriptSegments([]);
+          setScenes([]);
+        }
+      }
+      setNotice("Video deleted.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete video");
+    }
+  };
+
   const handleDeleteClip = async (clipId: string) => {
     try {
       await api.deleteClip(clipId);
@@ -280,6 +338,99 @@ export function EditorPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete clip");
+    }
+  };
+
+  const handleDuplicateClip = async (clip: Clip) => {
+    if (!projectId) return;
+    setError(null);
+    try {
+      const created = await api.createClip(projectId, {
+        media_id: clip.media_id,
+        title: `${clip.title} (Copy)`,
+        source_start: clip.source_start,
+        source_end: clip.source_end,
+        timeline_position: clips.length,
+        aspect_ratio: clip.editing_config?.aspect_ratio || "9:16",
+        caption_enabled: clip.editing_config?.caption_enabled ?? true,
+      });
+      setClips((prev) => [...prev, created]);
+      setSelectedClipId(created.id);
+      setNotice("Clip duplicated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to duplicate clip");
+    }
+  };
+
+  const handleToggleLock = async (clip: Clip) => {
+    const existing = clip.editing_config?.configuration_json || {};
+    const nextLocked = !Boolean(existing.locked);
+    try {
+      const updated = await api.updateClip(clip.id, {
+        editing_config: {
+          configuration_json: { ...existing, locked: nextLocked },
+        },
+      });
+      setClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setNotice(nextLocked ? "Clip locked." : "Clip unlocked.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to toggle lock");
+    }
+  };
+
+  const handleReplaceClip = async (clip: Clip, newMediaId: string) => {
+    const targetMedia = mediaById[newMediaId];
+    const maxDur = targetMedia?.duration ?? clip.source_end;
+    const newStart = clip.source_start >= maxDur ? 0 : clip.source_start;
+    const newEnd = Math.min(maxDur, Math.max(newStart + 0.5, clip.source_end));
+    try {
+      const updated = await api.updateClip(clip.id, {
+        media_id: newMediaId,
+        source_start: newStart,
+        source_end: newEnd,
+      });
+      setClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      if (targetMedia) {
+        await loadMediaDetails(targetMedia);
+      }
+      setNotice("Clip source replaced.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to replace clip source");
+    }
+  };
+
+  const handleAddKeyframe = async (clip: Clip, time: number) => {
+    const existing = clip.editing_config?.configuration_json || {};
+    const currentKfs = Array.isArray(existing.keyframes) ? (existing.keyframes as number[]) : [];
+    const existsIdx = currentKfs.findIndex((k) => Math.abs(k - time) < 0.2);
+    const nextKfs =
+      existsIdx >= 0
+        ? currentKfs.filter((_, i) => i !== existsIdx)
+        : [...currentKfs, time].sort((a, b) => a - b);
+    try {
+      const updated = await api.updateClip(clip.id, {
+        editing_config: {
+          configuration_json: { ...existing, keyframes: nextKfs },
+        },
+      });
+      setClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setNotice(existsIdx >= 0 ? `Removed keyframe at ${time}s.` : `Added keyframe at ${time}s.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update keyframe");
+    }
+  };
+
+  const handleUpdateRgbCurve = async (clip: Clip, curve: RgbCurve) => {
+    const existing = clip.editing_config?.configuration_json || {};
+    try {
+      const updated = await api.updateClip(clip.id, {
+        editing_config: {
+          configuration_json: { ...existing, rgb_curve: curve },
+        },
+      });
+      setClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update RGB curve");
     }
   };
 
@@ -464,6 +615,7 @@ export function EditorPage() {
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm"
                   onChange={handleUpload}
                   className="hidden"
@@ -473,7 +625,7 @@ export function EditorPage() {
                   className="btn-outline-stone w-full py-2.5 px-3 text-xs border-dashed"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  {uploadProgress !== null ? `Uploading ${uploadProgress}%` : "Upload Source Video"}
+                  {uploadProgress !== null ? `Uploading ${uploadProgress}` : "Upload Source Video(s)"}
                 </button>
 
                 {activeMedia && (
@@ -515,20 +667,42 @@ export function EditorPage() {
                     <div
                       key={m.id}
                       onClick={() => loadMediaDetails(m)}
-                      className={`p-3 rounded-xl border cursor-pointer transition-colors ${
+                      className={`p-2.5 rounded-xl border cursor-pointer transition-colors flex items-center gap-3 ${
                         activeMedia?.id === m.id
                           ? "bg-stone-100 border-zinc-900"
                           : "bg-white border-stone-200 hover:border-stone-300"
                       }`}
                     >
-                      <p className="text-xs font-semibold text-zinc-900 truncate">{m.original_filename}</p>
-                      <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
-                        {m.duration ? `${m.duration.toFixed(1)}s` : "Processing..."} ·{" "}
-                        {m.width && m.height ? `${m.width}×${m.height}` : m.status}
-                      </p>
+                      <div className="w-16 h-10 rounded-lg bg-zinc-950 border border-stone-200 overflow-hidden shrink-0 flex items-center justify-center">
+                        {m.has_thumbnail ? (
+                          <img
+                            src={api.thumbnailUrl(m.id)}
+                            alt={m.original_filename}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Film className="w-4 h-4 text-zinc-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-zinc-900 truncate">{m.original_filename}</p>
+                        <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
+                          {m.duration ? `${m.duration.toFixed(1)}s` : "Processing..."} ·{" "}
+                          {m.width && m.height ? `${m.width}×${m.height}` : m.status}
+                        </p>
+                      </div>
                     </div>
                   ))}
                 </div>
+                {activeMedia && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMedia(activeMedia.id)}
+                    className="w-full py-1.5 rounded-full border border-red-200 text-[11px] font-medium text-red-600 hover:bg-red-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Delete Selected Source Video
+                  </button>
+                )}
               </>
             )}
 
@@ -1106,14 +1280,24 @@ export function EditorPage() {
         currentTime={currentTime}
         mediaDuration={activeMedia?.duration || 60}
         scenes={scenes}
+        mediaById={mediaById}
         onSelectClip={(c) => {
           setSelectedClipId(c.id);
+          const clipMedia = mediaList.find((m) => m.id === c.media_id);
+          if (clipMedia && clipMedia.id !== activeMedia?.id) {
+            loadMediaDetails(clipMedia);
+          }
           seekTo(c.source_start);
         }}
         onSeek={seekTo}
         onUpdateClipBounds={handleUpdateClipBounds}
         onReorderClip={handleReorderClip}
         onDeleteClip={handleDeleteClip}
+        onDuplicateClip={handleDuplicateClip}
+        onToggleLock={handleToggleLock}
+        onReplaceClip={handleReplaceClip}
+        onAddKeyframe={handleAddKeyframe}
+        onUpdateRgbCurve={handleUpdateRgbCurve}
       />
     </div>
   );

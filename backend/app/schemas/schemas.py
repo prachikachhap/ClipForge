@@ -178,6 +178,7 @@ class ClipCreate(BaseModel):
 
 
 class ClipUpdate(BaseModel):
+    media_id: UUID | None = None
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     source_start: float | None = Field(default=None, ge=0)

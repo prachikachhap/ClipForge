@@ -77,7 +77,17 @@ def update_clip(
     clip: Clip = Depends(get_owned_clip),
     db: Session = Depends(get_db),
 ) -> ClipRead:
-    media = db.get(MediaAsset, clip.media_id)
+    if payload.media_id is not None and payload.media_id != clip.media_id:
+        new_media = db.get(MediaAsset, payload.media_id)
+        if not new_media or new_media.project_id != clip.project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Replacement media asset not found in this project",
+            )
+        clip.media_id = new_media.id
+        media = new_media
+    else:
+        media = db.get(MediaAsset, clip.media_id)
 
     new_start = payload.source_start if payload.source_start is not None else clip.source_start
     new_end = payload.source_end if payload.source_end is not None else clip.source_end

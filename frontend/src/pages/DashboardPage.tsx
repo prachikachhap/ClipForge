@@ -4,8 +4,6 @@ import {
   Activity,
   ArrowRight,
   ArrowUpRight,
-  CheckCircle2,
-  Film,
   FolderKanban,
   Plus,
 } from "lucide-react";
@@ -55,29 +53,6 @@ export function DashboardPage() {
     }
   };
 
-  const statCards = [
-    {
-      label: "Total Projects",
-      value: stats?.total_projects ?? 0,
-      icon: FolderKanban,
-    },
-    {
-      label: "Uploaded Videos",
-      value: stats?.total_media ?? 0,
-      icon: Film,
-    },
-    {
-      label: "Completed Exports",
-      value: stats?.completed_exports ?? 0,
-      icon: CheckCircle2,
-    },
-    {
-      label: "Active Jobs",
-      value: stats?.processing_jobs ?? 0,
-      icon: Activity,
-    },
-  ];
-
   return (
     <div className="p-10 max-w-6xl mx-auto space-y-8">
       <div className="flex items-end justify-between border-b border-stone-200 pb-6">
@@ -92,13 +67,21 @@ export function DashboardPage() {
             Craft short-form cuts with local transcription, scene detection, and precision captions.
           </p>
         </div>
-        <button
-          onClick={() => setShowModal(true)}
-          className="btn-ink px-5 py-2.5 text-sm"
-        >
-          <Plus className="w-4 h-4" />
-          New Project
-        </button>
+        <div className="flex items-center gap-3">
+          {stats && stats.processing_jobs > 0 && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-xs font-mono text-amber-800">
+              <Activity className="w-3.5 h-3.5" />
+              {stats.processing_jobs} active {stats.processing_jobs === 1 ? "job" : "jobs"}
+            </span>
+          )}
+          <button
+            onClick={() => setShowModal(true)}
+            className="btn-ink px-5 py-2.5 text-sm"
+          >
+            <Plus className="w-4 h-4" />
+            New Project
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -106,28 +89,6 @@ export function DashboardPage() {
           {error}
         </div>
       )}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {statCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <div
-              key={card.label}
-              className="bg-white border border-stone-200 rounded-2xl p-5 hover:border-stone-300 transition-colors"
-            >
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-[11px] font-mono text-zinc-500 uppercase tracking-wider">
-                  {card.label}
-                </span>
-                <Icon className="w-4 h-4 text-zinc-400" />
-              </div>
-              <p className="font-serif-display text-4xl text-zinc-900">
-                {loading ? "—" : card.value}
-              </p>
-            </div>
-          );
-        })}
-      </div>
 
       <div className="bg-white border border-stone-200 rounded-2xl p-6">
         <div className="flex items-center justify-between mb-4">

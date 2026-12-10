@@ -3,13 +3,26 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  Diamond,
+  Lock,
   Minus,
   Plus,
+  RefreshCw,
+  SlidersHorizontal,
   Trash2,
+  Unlock,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { Clip, Scene } from "../types";
+import type { Clip, MediaAsset, Scene } from "../types";
+import { api } from "../api/client";
+
+export interface RgbCurve {
+  r: number;
+  g: number;
+  b: number;
+}
 
 interface TimelineProps {
   clips: Clip[];
@@ -17,11 +30,17 @@ interface TimelineProps {
   currentTime: number;
   mediaDuration: number;
   scenes: Scene[];
+  mediaById?: Record<string, MediaAsset>;
   onSelectClip: (clip: Clip) => void;
   onSeek: (time: number) => void;
   onUpdateClipBounds: (clipId: string, sourceStart: number, sourceEnd: number) => void;
   onReorderClip: (clipId: string, direction: "left" | "right") => void;
   onDeleteClip: (clipId: string) => void;
+  onDuplicateClip?: (clip: Clip) => void;
+  onToggleLock?: (clip: Clip) => void;
+  onReplaceClip?: (clip: Clip, newMediaId: string) => void;
+  onAddKeyframe?: (clip: Clip, time: number) => void;
+  onUpdateRgbCurve?: (clip: Clip, curve: RgbCurve) => void;
 }
 
 function formatTime(sec: number): string {
@@ -36,13 +55,33 @@ export function Timeline({
   currentTime,
   mediaDuration,
   scenes,
+  mediaById,
   onSelectClip,
   onSeek,
   onUpdateClipBounds,
   onReorderClip,
   onDeleteClip,
+  onDuplicateClip,
+  onToggleLock,
+  onReplaceClip,
+  onAddKeyframe,
+  onUpdateRgbCurve,
 }: TimelineProps) {
   const [zoom, setZoom] = useState(1);
+  const [showReplaceMenu, setShowReplaceMenu] = useState(false);
+  const [showCurveMenu, setShowCurveMenu] = useState(false);
+
+  const selectedClip = clips.find((c) => c.id === selectedClipId) || null;
+  const selectedCfg = (selectedClip?.editing_config?.configuration_json || {}) as {
+    locked?: boolean;
+    keyframes?: number[];
+    rgb_curve?: RgbCurve;
+  };
+  const isSelectedLocked = Boolean(selectedCfg.locked);
+  const selectedKeyframes = Array.isArray(selectedCfg.keyframes) ? selectedCfg.keyframes : [];
+  const selectedCurve: RgbCurve = selectedCfg.rgb_curve || { r: 1.0, g: 1.0, b: 1.0 };
+
+  const mediaOptions = mediaById ? Object.values(mediaById) : [];
 
   const totalClipDuration = clips.reduce(
     (acc, c) => acc + Math.max(1, c.source_end - c.source_start),
@@ -51,10 +90,10 @@ export function Timeline({
   const safeDuration = Math.max(mediaDuration || 60, 1);
 
   return (
-    <div className="h-52 bg-white border-t border-stone-200 flex flex-col select-none">
+    <div className="bg-white border-t border-stone-200 flex flex-col select-none relative">
       {/* Timeline toolbar */}
-      <div className="h-9 px-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
-        <div className="flex items-center gap-4">
+      <div className="h-9 px-4 border-b border-stone-200 flex items-center justify-between bg-stone-50 gap-3">
+        <div className="flex items-center gap-4 shrink-0">
           <span className="text-[11px] font-mono font-medium text-zinc-900 uppercase tracking-[0.18em]">
             Timeline
           </span>
@@ -67,7 +106,7 @@ export function Timeline({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
@@ -87,6 +126,164 @@ export function Timeline({
           </button>
         </div>
       </div>
+
+      {/* Dedicated Selected Clip Action Bar */}
+      {selectedClip && (
+        <div className="px-4 py-1.5 bg-stone-100/80 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 relative">
+          <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-zinc-500">
+            Clip Actions
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5 relative">
+            <button
+              type="button"
+              disabled={isSelectedLocked}
+              onClick={() => {
+                setShowReplaceMenu((v) => !v);
+                setShowCurveMenu(false);
+              }}
+              className="btn-outline-stone px-3 py-1 text-[11px]"
+              title="Replace source video"
+            >
+              <RefreshCw className="w-3 h-3" /> Replace
+            </button>
+
+            <button
+              type="button"
+              disabled={isSelectedLocked}
+              onClick={() => onAddKeyframe?.(selectedClip, Number(currentTime.toFixed(2)))}
+              className="btn-outline-stone px-3 py-1 text-[11px]"
+              title="Add or toggle keyframe at playhead"
+            >
+              <Diamond className="w-3 h-3 text-amber-700" />
+              Keyframe{selectedKeyframes.length > 0 ? ` (${selectedKeyframes.length})` : ""}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSelectedLocked}
+              onClick={() => {
+                setShowCurveMenu((v) => !v);
+                setShowReplaceMenu(false);
+              }}
+              className="btn-outline-stone px-3 py-1 text-[11px]"
+              title="Adjust RGB color curve"
+            >
+              <SlidersHorizontal className="w-3 h-3" /> Curve (RGB)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleLock?.(selectedClip)}
+              className={`px-3 py-1 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                isSelectedLocked
+                  ? "bg-zinc-900 text-white"
+                  : "bg-white border border-stone-300 text-zinc-800 hover:border-zinc-900"
+              }`}
+              title={isSelectedLocked ? "Unlock clip" : "Lock clip"}
+            >
+              {isSelectedLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              {isSelectedLocked ? "Locked" : "Lock"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDuplicateClip?.(selectedClip)}
+              className="btn-outline-stone px-3 py-1 text-[11px]"
+              title="Duplicate clip"
+            >
+              <Copy className="w-3 h-3" /> Duplicate
+            </button>
+
+            <button
+              type="button"
+              disabled={isSelectedLocked}
+              onClick={() => onDeleteClip(selectedClip.id)}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white border border-red-200 text-[11px] font-medium text-red-600 hover:bg-red-50 hover:border-red-400 disabled:opacity-40 cursor-pointer"
+              title="Remove clip"
+            >
+              <Trash2 className="w-3 h-3" /> Delete
+            </button>
+
+            {/* Replace Source Popover */}
+            {showReplaceMenu && (
+              <div className="absolute bottom-9 left-0 w-64 bg-white border border-stone-200 rounded-2xl shadow-xl p-2 z-30 space-y-1">
+                <p className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 px-2 py-1">
+                  Replace Clip Source
+                </p>
+                {mediaOptions.length === 0 ? (
+                  <p className="text-xs text-zinc-500 px-2 py-1">No other videos uploaded.</p>
+                ) : (
+                  mediaOptions.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        onReplaceClip?.(selectedClip, m.id);
+                        setShowReplaceMenu(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 cursor-pointer ${
+                        m.id === selectedClip.media_id
+                          ? "bg-stone-100 font-semibold text-zinc-900"
+                          : "hover:bg-stone-50 text-zinc-700"
+                      }`}
+                    >
+                      {m.has_thumbnail && (
+                        <img
+                          src={api.thumbnailUrl(m.id)}
+                          alt={m.original_filename}
+                          className="w-8 h-5 rounded object-cover shrink-0"
+                        />
+                      )}
+                      <span className="truncate">{m.original_filename}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* Curve (RGB) Popover */}
+            {showCurveMenu && (
+              <div className="absolute bottom-9 right-0 w-64 bg-white border border-stone-200 rounded-2xl shadow-xl p-3.5 z-30 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                    Curve (RGB)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateRgbCurve?.(selectedClip, { r: 1.0, g: 1.0, b: 1.0 })}
+                    className="text-[10px] font-mono text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+                {(["r", "g", "b"] as const).map((ch) => (
+                  <div key={ch} className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] font-mono text-zinc-700">
+                      <span className="uppercase">{ch === "r" ? "Red" : ch === "g" ? "Green" : "Blue"}</span>
+                      <span>{selectedCurve[ch].toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={1.5}
+                      step={0.05}
+                      value={selectedCurve[ch]}
+                      onChange={(e) =>
+                        onUpdateRgbCurve?.(selectedClip, {
+                          ...selectedCurve,
+                          [ch]: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-zinc-900"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Scrollable tracks */}
       <div className="flex-1 overflow-x-auto overflow-y-hidden p-3 space-y-2.5 bg-[#fafaf9]">
@@ -113,6 +310,16 @@ export function Timeline({
               );
             })}
 
+            {/* Keyframe markers for selected clip */}
+            {selectedKeyframes.map((kf) => (
+              <div
+                key={kf}
+                style={{ left: `${Math.min(100, (kf / safeDuration) * 100)}%` }}
+                className="absolute top-1.5 w-2 h-2 bg-amber-600 rotate-45 -translate-x-1 pointer-events-none"
+                title={`Keyframe at ${kf}s`}
+              />
+            ))}
+
             {/* Ink Playhead */}
             <div
               style={{ left: `${Math.min(100, (currentTime / safeDuration) * 100)}%` }}
@@ -135,7 +342,9 @@ export function Timeline({
               {clips.map((clip, idx) => {
                 const dur = Math.max(0.5, clip.source_end - clip.source_start);
                 const isSelected = clip.id === selectedClipId;
-                const widthPx = Math.max(195, dur * 10 * zoom);
+                const cfg = (clip.editing_config?.configuration_json || {}) as { locked?: boolean };
+                const isLocked = Boolean(cfg.locked);
+                const widthPx = Math.max(200, dur * 10 * zoom);
 
                 return (
                   <div
@@ -156,11 +365,23 @@ export function Timeline({
                     )}
 
                     <div className="flex items-start justify-between gap-2 pl-1">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-zinc-900 truncate">{clip.title}</p>
-                        <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
-                          {formatTime(clip.source_start)} → {formatTime(clip.source_end)} ({dur.toFixed(1)}s)
-                        </p>
+                      <div className="flex items-center gap-2 min-w-0">
+                        {mediaById?.[clip.media_id]?.has_thumbnail && (
+                          <img
+                            src={api.thumbnailUrl(clip.media_id)}
+                            alt={clip.title}
+                            className="w-11 h-7 rounded-md object-cover bg-zinc-950 border border-stone-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-900 truncate flex items-center gap-1">
+                            {isLocked && <Lock className="w-3 h-3 text-zinc-500 shrink-0" />}
+                            <span className="truncate">{clip.title}</span>
+                          </p>
+                          <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                            {formatTime(clip.source_start)} → {formatTime(clip.source_end)} ({dur.toFixed(1)}s)
+                          </p>
+                        </div>
                       </div>
                       <span className="px-2 py-0.5 rounded-full bg-stone-100 border border-stone-200 text-[10px] font-mono text-zinc-700 shrink-0">
                         {clip.editing_config?.aspect_ratio || "9:16"}
@@ -174,6 +395,7 @@ export function Timeline({
                       <div className="flex items-center gap-0.5">
                         <button
                           type="button"
+                          disabled={isLocked}
                           onClick={() =>
                             onUpdateClipBounds(
                               clip.id,
@@ -181,13 +403,14 @@ export function Timeline({
                               clip.source_end
                             )
                           }
-                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="Start 1s earlier"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
+                          disabled={isLocked}
                           onClick={() =>
                             onUpdateClipBounds(
                               clip.id,
@@ -195,7 +418,7 @@ export function Timeline({
                               clip.source_end
                             )
                           }
-                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="Start 1s later"
                         >
                           <Plus className="w-3 h-3" />
@@ -205,7 +428,7 @@ export function Timeline({
                       <div className="flex items-center gap-0.5">
                         <button
                           type="button"
-                          disabled={idx === 0}
+                          disabled={idx === 0 || isLocked}
                           onClick={() => onReorderClip(clip.id, "left")}
                           className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="Move left"
@@ -214,26 +437,19 @@ export function Timeline({
                         </button>
                         <button
                           type="button"
-                          disabled={idx === clips.length - 1}
+                          disabled={idx === clips.length - 1 || isLocked}
                           onClick={() => onReorderClip(clip.id, "right")}
                           className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="Move right"
                         >
                           <ChevronRight className="w-3 h-3" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteClip(clip.id)}
-                          className="p-1 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
-                          title="Remove clip"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
                       </div>
 
                       <div className="flex items-center gap-0.5">
                         <button
                           type="button"
+                          disabled={isLocked}
                           onClick={() =>
                             onUpdateClipBounds(
                               clip.id,
@@ -241,13 +457,14 @@ export function Timeline({
                               Math.max(clip.source_start + 0.5, Number((clip.source_end - 1).toFixed(2)))
                             )
                           }
-                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="End 1s earlier"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
+                          disabled={isLocked}
                           onClick={() =>
                             onUpdateClipBounds(
                               clip.id,
@@ -255,7 +472,7 @@ export function Timeline({
                               Math.min(safeDuration, Number((clip.source_end + 1).toFixed(2)))
                             )
                           }
-                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                          className="p-1 rounded-full hover:bg-stone-100 text-zinc-500 hover:text-zinc-900 disabled:opacity-30 cursor-pointer"
                           title="End 1s later"
                         >
                           <Plus className="w-3 h-3" />
