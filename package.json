@@ -1,0 +1,9 @@
+{
+  "name": "clipforge",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "start": "npm --prefix electron start",
+    "build:win": "npm --prefix electron run build:win"
+  }
+}
